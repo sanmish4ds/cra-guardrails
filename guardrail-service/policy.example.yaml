@@ -28,6 +28,21 @@ sql_guard:
   max_rows: 1000
   blocked_identifier_prefixes: [utl_, dbms_, sys., v$, gv$, dba_, all_users]
 
+write_guard:                              # research prototype; see "Writes" in the README
+  enabled: false                          # every write is refused until this is true
+  writable_tables:                        # table -> operations allowed on it
+    orders: [insert, update]
+    lineitem: [insert, update, delete]
+  protected_columns:                      # UPDATE may not set these
+    orders: [o_orderkey, o_custkey]
+    lineitem: [l_orderkey, l_linenumber]
+  require_where: true
+  max_rows_per_statement: 100             # the most rows one statement may change
+  window_seconds: 86400                   # per-user change budget
+  rows_changed_warn: 500
+  rows_changed_block: 2000
+  rows_deleted_block: 200
+
 session:                                  # per-user data-exposure budget
   window_seconds: 86400
   sensitive_rows_warn: 200

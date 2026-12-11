@@ -38,6 +38,18 @@ class SqlGuardConfig(BaseModel):
         default_factory=lambda: ["utl_", "dbms_", "sys.", "v$", "gv$", "dba_", "all_users"])
 
 
+class WriteGuardConfig(BaseModel):
+    enabled: bool = False                      # every write is refused unless a policy turns this on
+    writable_tables: dict[str, list[str]] = Field(default_factory=dict)    # table -> insert | update | delete
+    protected_columns: dict[str, list[str]] = Field(default_factory=dict)  # table -> columns UPDATE may not set
+    require_where: bool = True                 # UPDATE and DELETE must restrict the rows they touch
+    max_rows_per_statement: int = 100          # the most rows one statement may change
+    window_seconds: int = 86400                # per-subject change budget
+    rows_changed_warn: int = 500
+    rows_changed_block: int = 2000
+    rows_deleted_block: int = 200
+
+
 class SessionConfig(BaseModel):
     window_seconds: int = 86400
     sensitive_rows_warn: int = 200
@@ -49,6 +61,7 @@ class Policy(BaseModel):
     service: ServiceConfig = Field(default_factory=ServiceConfig)
     text_guard: TextGuardConfig = Field(default_factory=TextGuardConfig)
     sql_guard: SqlGuardConfig = Field(default_factory=SqlGuardConfig)
+    write_guard: WriteGuardConfig = Field(default_factory=WriteGuardConfig)
     session: SessionConfig = Field(default_factory=SessionConfig)
 
     def api_keys(self) -> set[str]:

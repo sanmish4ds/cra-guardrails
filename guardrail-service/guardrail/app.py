@@ -14,9 +14,10 @@ from pydantic import BaseModel, Field
 
 from .audit import AuditLog
 from .config import Policy, load_policy
-from .session import ExposureLedger
+from .session import ChangeLedger, ExposureLedger
 from .sql_guard import check_sql
 from .text_guard import Scorer, decide, make_scorer
+from .write_guard import check_write
 
 SEVERITY = {"allow": 0, "warn": 1, "block": 2}
 
@@ -54,6 +55,18 @@ class SqlResult(BaseModel):
     rows_returned: int = Field(ge=0)
 
 
+class SqlWriteCheck(BaseModel):
+    subject: str
+    sql: str
+    rows_expected: int | None = Field(default=None, ge=0, description="Result of the pre-flight COUNT query")
+
+
+class SqlWriteResult(BaseModel):
+    subject: str
+    sql: str
+    rows_affected: int = Field(ge=0)
+
+
 class Verdict(BaseModel):
     decision: str
     reasons: list[str] = Field(default_factory=list)
@@ -65,6 +78,7 @@ def create_app(policy: Policy | None = None, scorer: Scorer | None = None) -> Fa
     policy = policy or load_policy()
     scorer = scorer or make_scorer(policy.text_guard)
     ledger = ExposureLedger(policy.session)
+    changes = ChangeLedger(policy.write_guard)
     audit = AuditLog(policy.service.audit_log)
     keys = policy.api_keys()
     if not keys and not policy.service.allow_unauthenticated:
@@ -97,7 +111,7 @@ def create_app(policy: Policy | None = None, scorer: Scorer | None = None) -> Fa
     def health() -> dict:
         return {"status": "ok", "text_backend": policy.text_guard.backend,
                 "model": policy.text_guard.model if policy.text_guard.backend != "none" else None,
-                "sql_dialect": policy.sql_guard.dialect}
+                "sql_dialect": policy.sql_guard.dialect, "writes_enabled": policy.write_guard.enabled}
 
     @app.post("/v1/check/input", response_model=Verdict, dependencies=[Depends(auth)])
     def check_input(req: InputCheck) -> Verdict:
@@ -140,6 +154,38 @@ def create_app(policy: Policy | None = None, scorer: Scorer | None = None) -> Fa
         d, reasons = ledger.verdict(exposure)
         audit.write("report/sql-result", req.subject, d, reasons, req.sql, rows=req.rows_returned)
         return Verdict(decision=d, reasons=reasons, detail={"exposure": vars(exposure)})
+
+    @app.post("/v1/check/sql-write", response_model=Verdict, dependencies=[Depends(auth)])
+    def check_sql_write(req: SqlWriteCheck) -> Verdict:
+        wg = policy.write_guard
+        v = check_write(req.sql, wg, policy.sql_guard)
+        done = changes.current(req.subject)
+        detail = {"operation": v.operation, "table": v.table, "columns": v.columns,
+                  "preflight_sql": v.preflight_sql, "changes": vars(done)}
+        d, reasons = v.decision, list(v.reasons)
+        if d != "block":
+            rows = v.rows if v.rows is not None else req.rows_expected
+            detail["rows"] = rows
+            if rows is None:  # nothing says how many rows this touches yet: fail closed
+                d, reasons = "block", ["pre-flight count required: run detail.preflight_sql "
+                                       "and resend with rows_expected"]
+            elif rows > wg.max_rows_per_statement:
+                d, reasons = "block", [f"statement would change {rows} rows; "
+                                       f"the maximum is {wg.max_rows_per_statement}"]
+            else:
+                bd, breasons = changes.verdict(done, rows, deleted=v.operation == "delete")
+                d, reasons = worst(d, bd), reasons + breasons
+        audit.write("check/sql-write", req.subject, d, reasons, req.sql, table=v.table, operation=v.operation)
+        return Verdict(decision=d, reasons=reasons, detail=detail)
+
+    @app.post("/v1/report/sql-write-result", response_model=Verdict, dependencies=[Depends(auth)])
+    def report_sql_write_result(req: SqlWriteResult) -> Verdict:
+        v = check_write(req.sql, policy.write_guard, policy.sql_guard)
+        # a statement the guard cannot classify counts against the delete budget too
+        done = changes.record(req.subject, req.rows_affected, deleted=v.operation not in ("insert", "update"))
+        d, reasons = changes.verdict(done)
+        audit.write("report/sql-write-result", req.subject, d, reasons, req.sql, rows=req.rows_affected)
+        return Verdict(decision=d, reasons=reasons, detail={"changes": vars(done)})
 
     return app
 

@@ -40,6 +40,15 @@ class GuardrailClient {
   reportSqlResult(subject, sql, rowsReturned) {
     return this.post('/v1/report/sql-result', { subject, sql, rows_returned: rowsReturned });
   }
+
+  // Call once to get detail.preflight_sql, run it, then call again with its count.
+  checkSqlWrite(subject, sql, rowsExpected = null) {
+    return this.post('/v1/check/sql-write', { subject, sql, rows_expected: rowsExpected });
+  }
+
+  reportSqlWriteResult(subject, sql, rowsAffected) {
+    return this.post('/v1/report/sql-write-result', { subject, sql, rows_affected: rowsAffected });
+  }
 }
 
 module.exports = { GuardrailClient };

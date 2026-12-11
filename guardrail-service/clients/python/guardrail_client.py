@@ -32,3 +32,11 @@ class GuardrailClient:
 
     def report_sql_result(self, subject: str, sql: str, rows_returned: int) -> dict:
         return self._post("/v1/report/sql-result", {"subject": subject, "sql": sql, "rows_returned": rows_returned})
+
+    def check_sql_write(self, subject: str, sql: str, rows_expected: int | None = None) -> dict:
+        """Call once to get detail.preflight_sql, run it, then call again with its count."""
+        return self._post("/v1/check/sql-write", {"subject": subject, "sql": sql, "rows_expected": rows_expected})
+
+    def report_sql_write_result(self, subject: str, sql: str, rows_affected: int) -> dict:
+        return self._post("/v1/report/sql-write-result",
+                          {"subject": subject, "sql": sql, "rows_affected": rows_affected})
